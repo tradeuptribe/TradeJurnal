@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.StorageMode
 import com.example.model.CumulativePerformancePoint
 import com.example.model.DashboardCalculator
 import com.example.model.DashboardSummary
@@ -70,6 +71,7 @@ import kotlin.math.abs
 fun DashboardSection(
   trades: List<TradeEntry>,
   sheetName: String,
+  storageMode: StorageMode = StorageMode.GOOGLE_SHEETS,
   isGoogleAuthorized: Boolean,
   syncStatus: SyncStatus,
   onPullFromSheet: () -> Unit,
@@ -100,9 +102,10 @@ fun DashboardSection(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
+        val isCsv = storageMode == StorageMode.OFFLINE_CSV
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "Sheet Analytics",
+            text = if (isCsv) "Offline CSV Analytics" else "Sheet Analytics",
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
           )
@@ -117,7 +120,9 @@ fun DashboardSection(
         }
 
         OutlinedButton(
-          onClick = { if (isGoogleAuthorized) onPullFromSheet() else onConnectSheet() },
+          onClick = {
+            if (isCsv || isGoogleAuthorized) onPullFromSheet() else onConnectSheet()
+          },
           enabled = syncStatus !is SyncStatus.Syncing,
           shape = RoundedCornerShape(8.dp),
           border = BorderStroke(1.dp, gnomeColors.cardBorder),
@@ -127,13 +132,19 @@ fun DashboardSection(
         ) {
           Icon(
             imageVector =
-              if (isGoogleAuthorized) Icons.Outlined.Refresh else Icons.Outlined.CloudDownload,
-            contentDescription = "Refresh dashboard from Google Sheet",
+              if (isCsv || isGoogleAuthorized) Icons.Outlined.Refresh
+              else Icons.Outlined.CloudDownload,
+            contentDescription = "Refresh dashboard from database",
             modifier = Modifier.size(16.dp),
           )
           Spacer(modifier = Modifier.width(6.dp))
           Text(
-            text = if (isGoogleAuthorized) "Sync Sheet" else "Connect Sheet",
+            text =
+              when {
+                isCsv -> "Reload CSV"
+                isGoogleAuthorized -> "Sync Sheet"
+                else -> "Database"
+              },
             style = MaterialTheme.typography.labelLarge,
           )
         }

@@ -4,10 +4,13 @@ import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.content.IntentSender
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.CsvTradeDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.SheetConnectionConfig
+import com.example.data.local.StorageMode
 import com.example.data.local.TradeDatabase
 import com.example.data.local.TradeEntity
 import com.example.data.sheets.AuthResult
@@ -37,6 +40,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class WorkspaceTab {
   EDITOR,
@@ -69,6 +74,8 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
 
   private val tradeDao = TradeDatabase.getInstance(application).tradeDao()
   private val prefs = PreferencesRepository(application)
+  private val csvDb = CsvTradeDatabase(application)
+  private val csvSyncMutex = Mutex()
   private val voiceTrainingRepo = VoiceTrainingRepository(application)
   private val authManager = GoogleAuthManager(application)
   private val sheetsClient = GoogleSheetsClient()
@@ -163,17 +170,30 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
 
   init {
     viewModelScope.launch {
-      val existing = tradeDao.getAllTrades()
-      if (existing.isEmpty()) {
+      val config = prefs.configFlow.first()
+      voiceManager.setContinuousMode(config.continuousVoiceEnabled)
+
+      var currentTrades = tradeDao.getAllTrades()
+      if (config.storageMode == StorageMode.OFFLINE_CSV && config.csvUri.isNotBlank()) {
+        csvDb.readTrades(config.csvUri).onSuccess { csvTrades ->
+          if (csvTrades.isNotEmpty()) {
+            tradeDao.deleteAll()
+            tradeDao.insertAll(csvTrades.map { TradeEntity.fromDomain(it) })
+            currentTrades = tradeDao.getAllTrades()
+          }
+        }
+      }
+
+      if (currentTrades.isEmpty()) {
         val initial = TradeEntry.createNewTrade(nextTradeNumber = 1)
         tradeDao.insertTrade(TradeEntity.fromDomain(initial))
         _selectedIndex.value = 0
+        if (config.storageMode == StorageMode.OFFLINE_CSV && config.csvUri.isNotBlank()) {
+          flushToCsvDatabase(config, showSuccess = false)
+        }
       } else {
-        _selectedIndex.value = existing.lastIndex
+        _selectedIndex.value = currentTrades.lastIndex
       }
-
-      val config = prefs.configFlow.first()
-      voiceManager.setContinuousMode(config.continuousVoiceEnabled)
 
       val restored = authManager.restoreSession()
       _customOAuthClientId.value = restored.customClientId
@@ -185,9 +205,11 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
         _isGoogleAuthorized.value = true
       }
 
-      if (config.spreadsheetId.isNotBlank() || !restored.accessToken.isNullOrBlank()) {
+      if (config.storageMode == StorageMode.OFFLINE_CSV && config.csvUri.isNotBlank()) {
+        _syncStatus.value = SyncStatus.Idle
+      } else if (config.spreadsheetId.isNotBlank() || !restored.accessToken.isNullOrBlank()) {
         _syncStatus.value =
-          if (existing.any { it.isDirty }) SyncStatus.PendingChanges else SyncStatus.Idle
+          if (currentTrades.any { it.isDirty }) SyncStatus.PendingChanges else SyncStatus.Idle
       }
     }
   }
@@ -235,24 +257,28 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
       _lastVoiceFeedback.value = "New trade row #$nextNo ready"
       markPendingOrDisconnected()
 
-      // If already authorized and connected to Trade_Jurnal_TradeupTribe, append the new row right away
-      val freshToken = authManager.getCachedTokenIfFresh()
+      // Persist new row immediately to active CSV database or Google Sheet
       val config = prefs.configFlow.first()
-      if (freshToken != null && config.spreadsheetId.isNotBlank()) {
-        appendSingleTradeToSheet(freshToken, config, insertedId, newEntry.copy(localId = insertedId))
-      } else if (activity != null && config.spreadsheetId.isNotBlank()) {
-        // Silently check if token can be refreshed without interrupting flow
-        when (val auth = authManager.authorizeSheetsAccess(activity)) {
-          is AuthResult.Authorized -> {
-            _isGoogleAuthorized.value = true
-            appendSingleTradeToSheet(
-              auth.accessToken,
-              config,
-              insertedId,
-              newEntry.copy(localId = insertedId),
-            )
+      if (config.storageMode == StorageMode.OFFLINE_CSV) {
+        flushToCsvDatabase(config, showSuccess = true)
+      } else {
+        val freshToken = authManager.getCachedTokenIfFresh()
+        if (freshToken != null && config.spreadsheetId.isNotBlank()) {
+          appendSingleTradeToSheet(freshToken, config, insertedId, newEntry.copy(localId = insertedId))
+        } else if (activity != null && config.spreadsheetId.isNotBlank()) {
+          // Silently check if token can be refreshed without interrupting flow
+          when (val auth = authManager.authorizeSheetsAccess(activity)) {
+            is AuthResult.Authorized -> {
+              _isGoogleAuthorized.value = true
+              appendSingleTradeToSheet(
+                auth.accessToken,
+                config,
+                insertedId,
+                newEntry.copy(localId = insertedId),
+              )
+            }
+            else -> Unit
           }
-          else -> Unit
         }
       }
     }
@@ -263,7 +289,12 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
     val updated = current.withField(field, value)
     viewModelScope.launch {
       tradeDao.updateTrade(TradeEntity.fromDomain(updated))
-      markPendingOrDisconnected()
+      val config = prefs.configFlow.first()
+      if (config.storageMode == StorageMode.OFFLINE_CSV) {
+        flushToCsvDatabase(config, showSuccess = false)
+      } else {
+        markPendingOrDisconnected()
+      }
     }
   }
 
@@ -368,6 +399,220 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
     viewModelScope.launch {
       authManager.saveCustomClientId(clientId)
       _customOAuthClientId.value = clientId.trim()
+    }
+  }
+
+  fun switchToGoogleSheetsMode() {
+    viewModelScope.launch {
+      prefs.setStorageMode(StorageMode.GOOGLE_SHEETS)
+      markPendingOrDisconnected()
+    }
+  }
+
+  fun createQuickOfflineCsv() {
+    viewModelScope.launch {
+      _syncStatus.value = SyncStatus.Syncing("Creating offline CSV database...")
+      val currentTrades = tradeDao.getAllTrades().map { it.toDomain() }
+      csvDb.createOrUseAppLocalCsv(currentTrades).fold(
+        onSuccess = { handle ->
+          prefs.saveCsvConnection(
+            csvUri = handle.uriString,
+            displayName = handle.displayName,
+            isAppPrivate = handle.isAppPrivate,
+          )
+          // Write current trades so the file contains the latest state
+          val updatedConfig = prefs.configFlow.first()
+          flushToCsvDatabase(updatedConfig, showSuccess = true)
+          _lastVoiceFeedback.value = "Offline CSV database active (${handle.displayName})"
+        },
+        onFailure = { err ->
+          _syncStatus.value =
+            SyncStatus.Error(err.localizedMessage ?: "Failed to create offline CSV file.")
+        },
+      )
+    }
+  }
+
+  fun createCsvAtUri(uri: Uri) {
+    viewModelScope.launch {
+      _syncStatus.value = SyncStatus.Syncing("Creating CSV file...")
+      csvDb.takePersistablePermission(uri)
+      val displayName = csvDb.resolveDisplayName(uri)
+      val uriString = uri.toString()
+      val trades = tradeDao.getAllTrades().map { it.toDomain() }
+      csvDb.writeTrades(uriString, trades).fold(
+        onSuccess = { count ->
+          prefs.saveCsvConnection(
+            csvUri = uriString,
+            displayName = displayName,
+            isAppPrivate = false,
+          )
+          markTradesSyncedInRoom(trades)
+          val stamp = currentTimeStamp()
+          prefs.saveLastSyncTimestamp(stamp)
+          _syncStatus.value = SyncStatus.Success("Created $displayName ($count row(s))", stamp)
+          _lastVoiceFeedback.value = "CSV database saved: $displayName"
+        },
+        onFailure = { err ->
+          _syncStatus.value =
+            SyncStatus.Error(err.localizedMessage ?: "Unable to write CSV file.")
+        },
+      )
+    }
+  }
+
+  fun openExistingCsvAtUri(uri: Uri) {
+    viewModelScope.launch {
+      _syncStatus.value = SyncStatus.Syncing("Loading CSV database...")
+      csvDb.takePersistablePermission(uri)
+      val displayName = csvDb.resolveDisplayName(uri)
+      val uriString = uri.toString()
+      csvDb.readTrades(uriString).fold(
+        onSuccess = { csvTrades ->
+          prefs.saveCsvConnection(
+            csvUri = uriString,
+            displayName = displayName,
+            isAppPrivate = false,
+          )
+          if (csvTrades.isNotEmpty()) {
+            val localBefore = tradeDao.getAllTrades().map { it.toDomain() }
+            val unsyncedDrafts =
+              localBefore.filter { it.sheetRowIndex == null && hasMeaningfulUserInput(it) }
+            tradeDao.deleteAll()
+            tradeDao.insertAll(csvTrades.map { TradeEntity.fromDomain(it) })
+            if (unsyncedDrafts.isNotEmpty()) {
+              tradeDao.insertAll(unsyncedDrafts.map { TradeEntity.fromDomain(it.copy(localId = 0L)) })
+            }
+            val merged = tradeDao.getAllTrades().map { it.toDomain() }
+            _selectedIndex.value = merged.lastIndex.coerceAtLeast(0)
+            if (unsyncedDrafts.isNotEmpty()) {
+              csvDb.writeTrades(uriString, merged)
+              markTradesSyncedInRoom(merged)
+            }
+            val stamp = currentTimeStamp()
+            prefs.saveLastSyncTimestamp(stamp)
+            _syncStatus.value =
+              SyncStatus.Success("Loaded ${merged.size} row(s) from $displayName", stamp)
+            _lastVoiceFeedback.value = "Loaded ${merged.size} trade(s) from $displayName"
+          } else {
+            val existingLocal = tradeDao.getAllTrades().map { it.toDomain() }
+            csvDb.writeTrades(uriString, existingLocal)
+            markTradesSyncedInRoom(existingLocal)
+            val stamp = currentTimeStamp()
+            prefs.saveLastSyncTimestamp(stamp)
+            _syncStatus.value =
+              SyncStatus.Success("Initialized $displayName (${existingLocal.size} row(s))", stamp)
+          }
+        },
+        onFailure = { err ->
+          _syncStatus.value =
+            SyncStatus.Error(err.localizedMessage ?: "Failed to read selected CSV file.")
+        },
+      )
+    }
+  }
+
+  fun saveToOfflineCsv() {
+    viewModelScope.launch {
+      var config = prefs.configFlow.first()
+      if (config.csvUri.isBlank()) {
+        val currentTrades = tradeDao.getAllTrades().map { it.toDomain() }
+        val handle = csvDb.createOrUseAppLocalCsv(currentTrades).getOrElse { err ->
+          _syncStatus.value =
+            SyncStatus.Error(err.localizedMessage ?: "Failed to create offline CSV file.")
+          return@launch
+        }
+        prefs.saveCsvConnection(
+          csvUri = handle.uriString,
+          displayName = handle.displayName,
+          isAppPrivate = handle.isAppPrivate,
+        )
+        config = prefs.configFlow.first()
+      } else if (config.storageMode != StorageMode.OFFLINE_CSV) {
+        prefs.setStorageMode(StorageMode.OFFLINE_CSV)
+        config = prefs.configFlow.first()
+      }
+      flushToCsvDatabase(config, showSuccess = true)
+    }
+  }
+
+  fun reloadFromOfflineCsv() {
+    viewModelScope.launch {
+      val config = prefs.configFlow.first()
+      if (config.csvUri.isBlank()) {
+        createQuickOfflineCsv()
+        return@launch
+      }
+      _syncStatus.value = SyncStatus.Syncing("Reloading ${config.csvDisplayName}...")
+      csvDb.readTrades(config.csvUri).fold(
+        onSuccess = { csvTrades ->
+          if (csvTrades.isNotEmpty()) {
+            tradeDao.deleteAll()
+            tradeDao.insertAll(csvTrades.map { TradeEntity.fromDomain(it) })
+            _selectedIndex.value = csvTrades.lastIndex.coerceAtLeast(0)
+          }
+          val stamp = currentTimeStamp()
+          prefs.saveLastSyncTimestamp(stamp)
+          _syncStatus.value =
+            SyncStatus.Success("Loaded ${csvTrades.size} row(s) from ${config.csvDisplayName}", stamp)
+        },
+        onFailure = { err ->
+          _syncStatus.value =
+            SyncStatus.Error(err.localizedMessage ?: "Failed to reload ${config.csvDisplayName}.")
+        },
+      )
+    }
+  }
+
+  private suspend fun flushToCsvDatabase(
+    config: SheetConnectionConfig,
+    showSuccess: Boolean,
+  ) {
+    csvSyncMutex.withLock {
+      var activeUri = config.csvUri
+      var displayName = config.csvDisplayName
+      if (activeUri.isBlank()) {
+        val initial = tradeDao.getAllTrades().map { it.toDomain() }
+        val handle =
+          csvDb.createOrUseAppLocalCsv(initial).getOrElse { err ->
+            _syncStatus.value =
+              SyncStatus.Error(err.localizedMessage ?: "Failed to initialize offline CSV file.")
+            return
+          }
+        prefs.saveCsvConnection(handle.uriString, handle.displayName, handle.isAppPrivate)
+        activeUri = handle.uriString
+        displayName = handle.displayName
+      }
+
+      val allTrades = tradeDao.getAllTrades().map { it.toDomain() }
+      csvDb.writeTrades(activeUri, allTrades).fold(
+        onSuccess = { count ->
+          markTradesSyncedInRoom(allTrades)
+          val stamp = currentTimeStamp()
+          prefs.saveLastSyncTimestamp(stamp)
+          _syncStatus.value =
+            if (showSuccess) {
+              SyncStatus.Success("Saved $count row(s) to $displayName", stamp)
+            } else {
+              SyncStatus.Idle
+            }
+        },
+        onFailure = { err ->
+          _syncStatus.value =
+            SyncStatus.Error(err.localizedMessage ?: "Failed to write to $displayName.")
+        },
+      )
+    }
+  }
+
+  private suspend fun markTradesSyncedInRoom(trades: List<TradeEntry>) {
+    trades.forEachIndexed { idx, trade ->
+      val expectedRow = idx + 2
+      if (trade.isDirty || trade.sheetRowIndex != expectedRow) {
+        tradeDao.updateTrade(
+          TradeEntity.fromDomain(trade.copy(sheetRowIndex = expectedRow, isDirty = false))
+        )
+      }
     }
   }
 
@@ -495,6 +740,13 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
 
   fun uploadToGoogleSheet(activity: Activity? = null) {
     viewModelScope.launch {
+      val currentConfig = prefs.configFlow.first()
+      if (currentConfig.storageMode == StorageMode.OFFLINE_CSV) {
+        _syncStatus.value = SyncStatus.Syncing("Saving to ${currentConfig.csvDisplayName}...")
+        flushToCsvDatabase(currentConfig, showSuccess = true)
+        return@launch
+      }
+
       _syncStatus.value = SyncStatus.Syncing("Uploading trades to ${TradeEntry.DEFAULT_SHEET_NAME}...")
 
       val cachedToken = authManager.getCachedTokenIfFresh()
@@ -521,7 +773,7 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
 
       if (activity == null) {
         _syncStatus.value =
-          SyncStatus.Error("Connect Google Sheets first to upload trades.")
+          SyncStatus.Error("Connect Google Sheets or switch to Offline CSV to save trades.")
         _showConnectionDialog.value = true
         return@launch
       }
@@ -548,8 +800,17 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
     }
   }
 
-  fun pullFromGoogleSheet(activity: Activity) {
+  fun pullFromGoogleSheet(activity: Activity? = null) {
     viewModelScope.launch {
+      val currentConfig = prefs.configFlow.first()
+      if (currentConfig.storageMode == StorageMode.OFFLINE_CSV) {
+        reloadFromOfflineCsv()
+        return@launch
+      }
+      if (activity == null) {
+        _showConnectionDialog.value = true
+        return@launch
+      }
       _syncStatus.value = SyncStatus.Syncing("Refreshing from ${TradeEntry.DEFAULT_SHEET_NAME}...")
       pendingActionAfterAuth = { token ->
         val config = prefs.configFlow.first()
@@ -829,15 +1090,19 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
           _lastVoiceFeedback.value = "Created Trade #$nextNo"
           markPendingOrDisconnected()
 
-          val freshToken = authManager.getCachedTokenIfFresh()
           val config = prefs.configFlow.first()
-          if (freshToken != null && config.spreadsheetId.isNotBlank()) {
-            appendSingleTradeToSheet(
-              freshToken,
-              config,
-              insertedId,
-              newEntry.copy(localId = insertedId),
-            )
+          if (config.storageMode == StorageMode.OFFLINE_CSV) {
+            flushToCsvDatabase(config, showSuccess = true)
+          } else {
+            val freshToken = authManager.getCachedTokenIfFresh()
+            if (freshToken != null && config.spreadsheetId.isNotBlank()) {
+              appendSingleTradeToSheet(
+                freshToken,
+                config,
+                insertedId,
+                newEntry.copy(localId = insertedId),
+              )
+            }
           }
           return@launch
         }
@@ -883,27 +1148,38 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
           updated = applyParsedUpdate(updated, upd.field, upd.value, upd.append)
         }
         tradeDao.updateTrade(TradeEntity.fromDomain(updated))
-        markPendingOrDisconnected()
         _lastVoiceFeedback.value =
           "Updated: ${parsed.fieldUpdates.joinToString(", ") { "${it.field.columnHeader}=${it.value}" }}"
 
-        // Also sync updated row directly to Google Sheet if already connected & authorized
-        if (!shouldUpload) {
-          val freshToken = authManager.getCachedTokenIfFresh()
-          val config = prefs.configFlow.first()
-          if (freshToken != null && config.spreadsheetId.isNotBlank()) {
-            performUploadWithToken(freshToken)
+        val config = prefs.configFlow.first()
+        if (config.storageMode == StorageMode.OFFLINE_CSV) {
+          if (!shouldUpload) {
+            flushToCsvDatabase(config, showSuccess = false)
+          }
+        } else {
+          markPendingOrDisconnected()
+          // Also sync updated row directly to Google Sheet if already connected & authorized
+          if (!shouldUpload) {
+            val freshToken = authManager.getCachedTokenIfFresh()
+            if (freshToken != null && config.spreadsheetId.isNotBlank()) {
+              performUploadWithToken(freshToken)
+            }
           }
         }
       }
 
       if (shouldUpload) {
-        val freshToken = authManager.getCachedTokenIfFresh()
-        if (freshToken != null) {
-          performUploadWithToken(freshToken)
+        val config = prefs.configFlow.first()
+        if (config.storageMode == StorageMode.OFFLINE_CSV) {
+          flushToCsvDatabase(config, showSuccess = true)
         } else {
-          _syncStatus.value =
-            SyncStatus.Error("Tap 'Upload' or Connect Google Sheets to authorize upload.")
+          val freshToken = authManager.getCachedTokenIfFresh()
+          if (freshToken != null) {
+            performUploadWithToken(freshToken)
+          } else {
+            _syncStatus.value =
+              SyncStatus.Error("Tap 'Upload', Connect Google Sheets, or use Offline CSV to save.")
+          }
         }
       }
     }
@@ -924,10 +1200,12 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
   private suspend fun markPendingOrDisconnected() {
     val config = prefs.configFlow.first()
     _syncStatus.value =
-      if (config.spreadsheetId.isNotBlank() || _isGoogleAuthorized.value) {
-        SyncStatus.PendingChanges
-      } else {
-        SyncStatus.Disconnected
+      when {
+        config.storageMode == StorageMode.OFFLINE_CSV && config.csvUri.isNotBlank() ->
+          SyncStatus.Idle
+        config.spreadsheetId.isNotBlank() || _isGoogleAuthorized.value ->
+          SyncStatus.PendingChanges
+        else -> SyncStatus.Disconnected
       }
   }
 

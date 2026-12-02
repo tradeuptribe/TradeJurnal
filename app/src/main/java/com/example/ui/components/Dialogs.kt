@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,7 +27,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -34,6 +37,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.SheetConnectionConfig
+import com.example.data.local.StorageMode
 import com.example.data.sheets.GoogleAuthManager
 import com.example.data.sheets.OAuthMethod
 import com.example.model.SyncStatus
@@ -44,11 +48,18 @@ import com.example.ui.theme.LocalGnomeColors
 @Composable
 fun SheetConnectionDialog(
   config: SheetConnectionConfig,
+  totalTradesCount: Int,
   isAuthorized: Boolean,
   connectedEmail: String?,
   customOAuthClientId: String,
   authMethod: OAuthMethod,
   syncStatus: SyncStatus,
+  onCreateCsvFileClick: () -> Unit,
+  onQuickAppCsvClick: () -> Unit,
+  onOpenCsvFileClick: () -> Unit,
+  onReloadCsvClick: () -> Unit,
+  onSaveCsvNowClick: () -> Unit,
+  onSwitchToSheetsModeClick: () -> Unit,
   onConnectClick: (customSheetInput: String?, customClientId: String?) -> Unit,
   onBrowserOAuthClick: (customClientId: String?, customSheetInput: String?) -> Unit,
   onPullClick: () -> Unit,
@@ -56,6 +67,7 @@ fun SheetConnectionDialog(
   onDismiss: () -> Unit,
 ) {
   val gnomeColors = LocalGnomeColors.current
+  var selectedModeTab by remember(config.storageMode) { mutableStateOf(config.storageMode) }
   var customSheetUrlOrId by remember(config.spreadsheetId) { mutableStateOf(config.spreadsheetId) }
   var oauthClientIdInput by remember(customOAuthClientId) { mutableStateOf(customOAuthClientId) }
 
@@ -65,7 +77,7 @@ fun SheetConnectionDialog(
     containerColor = MaterialTheme.colorScheme.surface,
     title = {
       Text(
-        text = "Google Sheets Database",
+        text = "Trade Journal Database",
         style = MaterialTheme.typography.titleLarge,
       )
     },
@@ -74,186 +86,339 @@ fun SheetConnectionDialog(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
+        // Mode Switcher: Offline CSV File vs Google Sheets
         Surface(
-          shape = RoundedCornerShape(10.dp),
+          shape = RoundedCornerShape(9.dp),
           color = MaterialTheme.colorScheme.background,
           border = BorderStroke(1.dp, gnomeColors.cardBorder),
+          modifier = Modifier.fillMaxWidth(),
         ) {
-          Column(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            val authModeLabel =
-              when {
-                !isAuthorized -> "Not signed in"
-                authMethod == OAuthMethod.PKCE_BROWSER -> "Browser OAuth 2.0 (PKCE)"
-                authMethod == OAuthMethod.PLAY_SERVICES -> "Google Play Services"
-                else -> "Authorized"
+          Row(modifier = Modifier.fillMaxWidth().padding(3.dp)) {
+            listOf(
+              StorageMode.OFFLINE_CSV to "Offline CSV File",
+              StorageMode.GOOGLE_SHEETS to "Google Sheets",
+            ).forEach { (mode, label) ->
+              val selected = selectedModeTab == mode
+              Surface(
+                modifier =
+                  Modifier.weight(1f)
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable { selectedModeTab = mode }
+                    .testTag("db_mode_${mode.name.lowercase()}"),
+                shape = RoundedCornerShape(7.dp),
+                color =
+                  if (selected) MaterialTheme.colorScheme.surface
+                  else MaterialTheme.colorScheme.background,
+                border = if (selected) BorderStroke(1.dp, gnomeColors.cardBorder) else null,
+              ) {
+                Text(
+                  text = label,
+                  style = MaterialTheme.typography.labelLarge,
+                  color =
+                    if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier =
+                    Modifier.padding(vertical = 8.dp, horizontal = 8.dp)
+                      .align(Alignment.CenterVertically),
+                )
               }
-            InfoRow("Target Sheet", TradeEntry.DEFAULT_SHEET_NAME)
-            InfoRow("Tab Name", config.sheetTabTitle)
-            InfoRow("Auth Mode", authModeLabel)
-            InfoRow("Google Account", connectedEmail ?: if (isAuthorized) "Authorized" else "Not signed in")
-            InfoRow(
-              "Sheet ID",
-              config.spreadsheetId.ifBlank { "Auto-find or create on connect" },
-              monospace = true,
-            )
-            if (config.lastSyncTimestamp.isNotBlank()) {
-              InfoRow("Last Synced", config.lastSyncTimestamp, monospace = true)
             }
           }
         }
 
-        if (syncStatus is SyncStatus.Error) {
-          val context = LocalContext.current
-          val clipboard = LocalClipboardManager.current
-          val pkg = context.packageName
-          val sha1 = GoogleAuthManager.DEBUG_SHA1
+        if (selectedModeTab == StorageMode.OFFLINE_CSV) {
+          val csvActive = config.storageMode == StorageMode.OFFLINE_CSV && config.csvUri.isNotBlank()
           Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = gnomeColors.shortContainer,
-            border = BorderStroke(1.dp, gnomeColors.shortRed.copy(alpha = 0.4f)),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.background,
+            border = BorderStroke(1.dp, gnomeColors.cardBorder),
           ) {
             Column(
-              modifier = Modifier.fillMaxWidth().padding(10.dp),
+              modifier = Modifier.fillMaxWidth().padding(12.dp),
               verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              Text(
-                text = syncStatus.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = gnomeColors.shortRed,
+              InfoRow(
+                "Status",
+                if (csvActive) "Active (CSV Database)" else "Ready to create",
               )
-              val isRegistrationIssue =
-                syncStatus.message.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ||
-                  syncStatus.message.contains("status 10", ignoreCase = true) ||
-                  syncStatus.message.contains("Desktop OAuth", ignoreCase = true)
-              if (isRegistrationIssue) {
-                HorizontalDivider(thickness = 1.dp, color = gnomeColors.shortRed.copy(alpha = 0.2f))
+              InfoRow("CSV File", config.csvDisplayName, monospace = true)
+              InfoRow(
+                "Location",
+                when {
+                  config.csvUri.isBlank() -> "Not selected yet"
+                  config.csvIsAppPrivate -> "App Private Storage"
+                  else -> "Device Folder (SAF)"
+                },
+              )
+              InfoRow("Trade Rows", totalTradesCount.toString(), monospace = true)
+              if (config.lastSyncTimestamp.isNotBlank()) {
+                InfoRow("Last Saved", config.lastSyncTimestamp, monospace = true)
+              }
+            }
+          }
+
+          Text(
+            text =
+              "Your trade journal reads and writes directly to this local .csv file (14 columns matching Google Sheets) with zero internet or Google login needed.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+
+          Button(
+            onClick = {
+              onCreateCsvFileClick()
+              onDismiss()
+            },
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth().testTag("create_csv_saf_button"),
+          ) {
+            Text("Create New CSV File (Choose Folder)")
+          }
+
+          OutlinedButton(
+            onClick = {
+              onQuickAppCsvClick()
+              onDismiss()
+            },
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth().testTag("create_quick_csv_button"),
+          ) {
+            Text("Quick Offline CSV (App Storage)")
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = {
+                onOpenCsvFileClick()
+                onDismiss()
+              },
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.weight(1f).testTag("open_existing_csv_button"),
+            ) {
+              Text("Open CSV")
+            }
+            if (config.csvUri.isNotBlank()) {
+              OutlinedButton(
+                onClick = {
+                  onReloadCsvClick()
+                  onDismiss()
+                },
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f).testTag("reload_csv_button"),
+              ) {
+                Text("Reload CSV")
+              }
+            }
+          }
+        } else {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.background,
+            border = BorderStroke(1.dp, gnomeColors.cardBorder),
+          ) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              val authModeLabel =
+                when {
+                  !isAuthorized -> "Not signed in"
+                  authMethod == OAuthMethod.PKCE_BROWSER -> "Browser OAuth 2.0 (PKCE)"
+                  authMethod == OAuthMethod.PLAY_SERVICES -> "Google Play Services"
+                  else -> "Authorized"
+                }
+              InfoRow("Target Sheet", TradeEntry.DEFAULT_SHEET_NAME)
+              InfoRow("Tab Name", config.sheetTabTitle)
+              InfoRow("Auth Mode", authModeLabel)
+              InfoRow(
+                "Google Account",
+                connectedEmail ?: if (isAuthorized) "Authorized" else "Not signed in",
+              )
+              InfoRow(
+                "Sheet ID",
+                config.spreadsheetId.ifBlank { "Auto-find or create on connect" },
+                monospace = true,
+              )
+              if (config.lastSyncTimestamp.isNotBlank()) {
+                InfoRow("Last Synced", config.lastSyncTimestamp, monospace = true)
+              }
+            }
+          }
+
+          if (syncStatus is SyncStatus.Error) {
+            val context = LocalContext.current
+            val clipboard = LocalClipboardManager.current
+            val pkg = context.packageName
+            val sha1 = GoogleAuthManager.DEBUG_SHA1
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = gnomeColors.shortContainer,
+              border = BorderStroke(1.dp, gnomeColors.shortRed.copy(alpha = 0.4f)),
+            ) {
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
                 Text(
-                  text =
-                    "Option A (Native Play Services): Add an Android OAuth Client in GCP project ${GoogleAuthManager.GCP_PROJECT_ID}.\n" +
-                      "Option B (No SHA-1 needed): Create a Desktop App OAuth Client ID and paste it below for Browser OAuth (PKCE).",
+                  text = syncStatus.message,
                   style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  color = gnomeColors.shortRed,
                 )
-                Text(
-                  text = "Project: ${GoogleAuthManager.GCP_PROJECT_ID}\nPackage: $pkg\nSHA-1: $sha1",
-                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
-                OutlinedButton(
-                  onClick = {
-                    clipboard.setText(
-                      AnnotatedString(
-                        "Project: ${GoogleAuthManager.GCP_PROJECT_ID}\nPackage: $pkg\nSHA-1: $sha1"
+                val isRegistrationIssue =
+                  syncStatus.message.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ||
+                    syncStatus.message.contains("status 10", ignoreCase = true) ||
+                    syncStatus.message.contains("Desktop OAuth", ignoreCase = true)
+                if (isRegistrationIssue) {
+                  HorizontalDivider(thickness = 1.dp, color = gnomeColors.shortRed.copy(alpha = 0.2f))
+                  Text(
+                    text =
+                      "Tip: Switch to the Offline CSV File tab above to work 100% offline with zero Google setup, or configure OAuth:\n" +
+                        "Option A (Native Play Services): Add Android OAuth Client in GCP project ${GoogleAuthManager.GCP_PROJECT_ID}.\n" +
+                        "Option B (Browser PKCE): Paste a Desktop App OAuth Client ID below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                  Text(
+                    text = "Project: ${GoogleAuthManager.GCP_PROJECT_ID}\nPackage: $pkg\nSHA-1: $sha1",
+                    style =
+                      MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  OutlinedButton(
+                    onClick = {
+                      clipboard.setText(
+                        AnnotatedString(
+                          "Project: ${GoogleAuthManager.GCP_PROJECT_ID}\nPackage: $pkg\nSHA-1: $sha1"
+                        )
                       )
-                    )
-                  },
-                  shape = RoundedCornerShape(6.dp),
-                  modifier = Modifier.testTag("copy_package_sha1_button"),
-                ) {
-                  Text("Copy Package & SHA-1")
+                    },
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.testTag("copy_package_sha1_button"),
+                  ) {
+                    Text("Copy Package & SHA-1")
+                  }
                 }
               }
             }
           }
-        }
 
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(
-            text = "Optional: Desktop OAuth 2.0 Client ID (Browser PKCE)",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          OutlinedTextField(
-            value = oauthClientIdInput,
-            onValueChange = { oauthClientIdInput = it },
-            placeholder = {
-              Text("xxxx-yyyy.apps.googleusercontent.com")
-            },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.fillMaxWidth().testTag("oauth_client_id_input"),
-          )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(
-            text = "Optional: Link Specific Sheet URL or ID",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          OutlinedTextField(
-            value = customSheetUrlOrId,
-            onValueChange = { customSheetUrlOrId = it },
-            placeholder = {
-              Text("Leave blank to auto-open Trade_Jurnal_TradeupTribe")
-            },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.fillMaxWidth().testTag("custom_sheet_input"),
-          )
-        }
-
-        OutlinedButton(
-          onClick = {
-            onBrowserOAuthClick(
-              oauthClientIdInput.trim().takeIf { it.isNotBlank() },
-              customSheetUrlOrId.trim().takeIf { it.isNotBlank() },
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+              text = "Optional: Desktop OAuth 2.0 Client ID (Browser PKCE)",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            onDismiss()
-          },
-          shape = RoundedCornerShape(8.dp),
-          modifier = Modifier.fillMaxWidth().testTag("browser_oauth_button"),
-        ) {
-          Text("Browser OAuth (PKCE)")
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          if (config.spreadsheetId.isNotBlank()) {
-            OutlinedButton(
-              onClick = {
-                onPullClick()
-                onDismiss()
+            OutlinedTextField(
+              value = oauthClientIdInput,
+              onValueChange = { oauthClientIdInput = it },
+              placeholder = {
+                Text("xxxx-yyyy.apps.googleusercontent.com")
               },
+              singleLine = true,
+              textStyle =
+                MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
               shape = RoundedCornerShape(8.dp),
-              modifier = Modifier.weight(1f).testTag("pull_rows_button"),
-            ) {
-              Text("Pull Rows")
-            }
+              modifier = Modifier.fillMaxWidth().testTag("oauth_client_id_input"),
+            )
           }
+
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+              text = "Optional: Link Specific Sheet URL or ID",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+              value = customSheetUrlOrId,
+              onValueChange = { customSheetUrlOrId = it },
+              placeholder = {
+                Text("Leave blank to auto-open Trade_Jurnal_TradeupTribe")
+              },
+              singleLine = true,
+              textStyle =
+                MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.fillMaxWidth().testTag("custom_sheet_input"),
+            )
+          }
+
           OutlinedButton(
             onClick = {
-              onSwitchAccountClick()
+              onSwitchToSheetsModeClick()
+              onBrowserOAuthClick(
+                oauthClientIdInput.trim().takeIf { it.isNotBlank() },
+                customSheetUrlOrId.trim().takeIf { it.isNotBlank() },
+              )
               onDismiss()
             },
             shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f).testTag("switch_account_button"),
+            modifier = Modifier.fillMaxWidth().testTag("browser_oauth_button"),
           ) {
-            Text("Switch Account")
+            Text("Browser OAuth (PKCE)")
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            if (config.spreadsheetId.isNotBlank()) {
+              OutlinedButton(
+                onClick = {
+                  onSwitchToSheetsModeClick()
+                  onPullClick()
+                  onDismiss()
+                },
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f).testTag("pull_rows_button"),
+              ) {
+                Text("Pull Rows")
+              }
+            }
+            OutlinedButton(
+              onClick = {
+                onSwitchToSheetsModeClick()
+                onSwitchAccountClick()
+                onDismiss()
+              },
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.weight(1f).testTag("switch_account_button"),
+            ) {
+              Text("Switch Account")
+            }
           }
         }
       }
     },
     confirmButton = {
-      Button(
-        onClick = {
-          onConnectClick(
-            customSheetUrlOrId.trim().takeIf { it.isNotBlank() },
-            oauthClientIdInput.trim().takeIf { it.isNotBlank() },
-          )
-          onDismiss()
-        },
-        shape = RoundedCornerShape(8.dp),
-        modifier = Modifier.testTag("connect_sheets_button"),
-      ) {
-        Text(if (isAuthorized) "Reconnect & Sync" else "Connect Google Sheets")
+      if (selectedModeTab == StorageMode.OFFLINE_CSV) {
+        Button(
+          onClick = {
+            onSaveCsvNowClick()
+            onDismiss()
+          },
+          shape = RoundedCornerShape(8.dp),
+          modifier = Modifier.testTag("save_csv_now_button"),
+        ) {
+          Text(if (config.csvUri.isNotBlank()) "Save CSV Now" else "Use Offline CSV")
+        }
+      } else {
+        Button(
+          onClick = {
+            onSwitchToSheetsModeClick()
+            onConnectClick(
+              customSheetUrlOrId.trim().takeIf { it.isNotBlank() },
+              oauthClientIdInput.trim().takeIf { it.isNotBlank() },
+            )
+            onDismiss()
+          },
+          shape = RoundedCornerShape(8.dp),
+          modifier = Modifier.testTag("connect_sheets_button"),
+        ) {
+          Text(if (isAuthorized) "Reconnect & Sync" else "Connect Google Sheets")
+        }
       }
     },
     dismissButton = {
@@ -297,9 +462,9 @@ fun VoiceCommandsDialog(onDismiss: () -> Unit) {
   val gnomeColors = LocalGnomeColors.current
   val examples =
     listOf(
-      "New trade" to "Creates a new row in the journal & Google Sheet",
+      "New trade" to "Creates a new row in the journal & active database (CSV/Sheet)",
       "Next trade / Previous trade" to "Navigates between trade rows",
-      "Upload / Sync to sheet" to "Uploads all changes & triggers sync status check",
+      "Upload / Save to CSV" to "Saves to Offline CSV or uploads to Google Sheet with status indicator",
       "Enter entry price 25600" to "Fills EntryPrice with 25600",
       "Enter stop loss 25450" to "Fills StopLoss with 25450",
       "Enter target 25800" to "Fills Target with 25800",

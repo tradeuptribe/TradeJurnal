@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.Keyboard
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.StorageMode
 import com.example.model.SyncStatus
 import com.example.model.TradeEntry
 import com.example.ui.WorkspaceTab
@@ -105,6 +107,7 @@ fun GnomeBoxedCard(
 @Composable
 fun GnomeHeaderBar(
   sheetName: String,
+  storageMode: StorageMode = StorageMode.GOOGLE_SHEETS,
   isConnected: Boolean,
   syncStatus: SyncStatus,
   activeTab: WorkspaceTab,
@@ -116,6 +119,7 @@ fun GnomeHeaderBar(
   val gnomeColors = LocalGnomeColors.current
   val isSyncing = syncStatus is SyncStatus.Syncing
   val isSynced = syncStatus is SyncStatus.Success
+  val isCsv = storageMode == StorageMode.OFFLINE_CSV
 
   Column(
     modifier =
@@ -130,7 +134,7 @@ fun GnomeHeaderBar(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      // Left: Sheet connection pill
+      // Left: Database connection pill (Offline CSV or Google Sheet)
       Surface(
         modifier =
           Modifier.minimumInteractiveComponentSize()
@@ -161,15 +165,16 @@ fun GnomeHeaderBar(
                 )
           )
           Icon(
-            imageVector = Icons.Outlined.TableChart,
-            contentDescription = "Google Sheet status",
+            imageVector =
+              if (isCsv) Icons.Outlined.Description else Icons.Outlined.TableChart,
+            contentDescription = if (isCsv) "Offline CSV database" else "Google Sheet status",
             modifier = Modifier.size(16.dp),
             tint = MaterialTheme.colorScheme.onSurface,
           )
         }
       }
 
-      // Center: GNOME-style centered title + sheet subtitle
+      // Center: GNOME-style centered title + database subtitle
       Column(
         modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -182,7 +187,7 @@ fun GnomeHeaderBar(
           overflow = TextOverflow.Ellipsis,
         )
         Text(
-          text = sheetName,
+          text = if (isCsv) "CSV • $sheetName" else sheetName,
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,
@@ -190,7 +195,7 @@ fun GnomeHeaderBar(
         )
       }
 
-      // Right: Quick Upload button with status indicator
+      // Right: Quick Save CSV / Upload button with status indicator
       Button(
         onClick = onUploadClick,
         enabled = !isSyncing,
@@ -213,14 +218,23 @@ fun GnomeHeaderBar(
         } else {
           Icon(
             imageVector =
-              if (isSynced) Icons.Outlined.CloudDone else Icons.Outlined.CloudUpload,
+              when {
+                isSynced -> Icons.Outlined.CloudDone
+                isCsv -> Icons.Outlined.Description
+                else -> Icons.Outlined.CloudUpload
+              },
             contentDescription = stringResource(R.string.action_upload),
             modifier = Modifier.size(16.dp),
           )
         }
         Spacer(modifier = Modifier.width(6.dp))
         Text(
-          text = if (isSynced) "Synced" else stringResource(R.string.action_upload),
+          text =
+            when {
+              isSynced -> "Saved"
+              isCsv -> "Save CSV"
+              else -> stringResource(R.string.action_upload)
+            },
           style = MaterialTheme.typography.labelLarge,
         )
       }
@@ -310,10 +324,14 @@ private fun GnomeSegmentedSwitcher(
 fun SyncStatusBanner(
   syncStatus: SyncStatus,
   dirtyCount: Int,
+  storageMode: StorageMode = StorageMode.GOOGLE_SHEETS,
+  databaseName: String = TradeEntry.DEFAULT_SHEET_NAME,
   onConnectClick: () -> Unit,
+  onUseOfflineCsvClick: () -> Unit = {},
   onUploadClick: () -> Unit,
 ) {
   val gnomeColors = LocalGnomeColors.current
+  val isCsv = storageMode == StorageMode.OFFLINE_CSV
 
   val (bgColor, contentColor, icon, text, actionLabel, onAction) =
     when (syncStatus) {
@@ -339,11 +357,12 @@ fun SyncStatusBanner(
         BannerData(
           bg = gnomeColors.pendingContainer,
           fg = gnomeColors.pendingAmber,
-          icon = Icons.Outlined.CloudUpload,
+          icon = if (isCsv) Icons.Outlined.Description else Icons.Outlined.CloudUpload,
           text =
-            if (dirtyCount > 0) "$dirtyCount unsaved trade change(s) ready to upload"
+            if (isCsv) "Changes pending save to $databaseName"
+            else if (dirtyCount > 0) "$dirtyCount unsaved trade change(s) ready to upload"
             else "Local changes pending upload",
-          actionLabel = "Upload",
+          actionLabel = if (isCsv) "Save CSV" else "Upload",
           onAction = onUploadClick,
         )
       is SyncStatus.Error ->
@@ -352,24 +371,26 @@ fun SyncStatusBanner(
           fg = gnomeColors.shortRed,
           icon = Icons.Outlined.ErrorOutline,
           text = syncStatus.message,
-          actionLabel = stringResource(R.string.action_retry),
-          onAction = onUploadClick,
+          actionLabel = if (isCsv) "Retry" else "Offline CSV",
+          onAction = if (isCsv) onUploadClick else onUseOfflineCsvClick,
         )
       SyncStatus.Disconnected ->
         BannerData(
           bg = MaterialTheme.colorScheme.surfaceVariant,
           fg = MaterialTheme.colorScheme.onSurfaceVariant,
           icon = Icons.Outlined.CloudOff,
-          text = "Offline draft • Connect Google Sheets to sync Trade_Jurnal_TradeupTribe",
-          actionLabel = "Connect",
-          onAction = onConnectClick,
+          text = "Offline draft • Create a CSV file or connect Google Sheets",
+          actionLabel = "Create CSV",
+          onAction = onUseOfflineCsvClick,
         )
       SyncStatus.Idle ->
         BannerData(
           bg = gnomeColors.longContainer,
           fg = gnomeColors.longGreen,
-          icon = Icons.Outlined.CloudDone,
-          text = "Connected to ${TradeEntry.DEFAULT_SHEET_NAME}",
+          icon = if (isCsv) Icons.Outlined.Description else Icons.Outlined.CloudDone,
+          text =
+            if (isCsv) "Offline CSV database active • $databaseName"
+            else "Connected to $databaseName",
           actionLabel = null,
           onAction = null,
         )
@@ -382,7 +403,7 @@ fun SyncStatusBanner(
           .background(bgColor)
           .padding(horizontal = 16.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       if (syncStatus is SyncStatus.Syncing) {
         CircularProgressIndicator(
@@ -410,12 +431,25 @@ fun SyncStatusBanner(
         TextButton(
           onClick = onAction,
           contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-          modifier = Modifier.minimumInteractiveComponentSize(),
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("banner_primary_action"),
         ) {
           Text(
             text = actionLabel,
             style = MaterialTheme.typography.labelLarge,
             color = contentColor,
+          )
+        }
+      }
+      if (syncStatus is SyncStatus.Disconnected) {
+        TextButton(
+          onClick = onConnectClick,
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("banner_sheets_action"),
+        ) {
+          Text(
+            text = "Sheets",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
           )
         }
       }

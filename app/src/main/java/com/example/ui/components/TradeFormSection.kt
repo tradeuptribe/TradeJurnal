@@ -58,7 +58,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.outlined.Description
 import com.example.R
+import com.example.data.local.StorageMode
 import com.example.model.SyncStatus
 import com.example.model.TradeEntry
 import com.example.model.TradeField
@@ -72,6 +74,8 @@ fun TradeFormSection(
   trade: TradeEntry,
   syncStatus: SyncStatus,
   voiceState: VoiceUiState,
+  storageMode: StorageMode = StorageMode.GOOGLE_SHEETS,
+  databaseName: String = TradeEntry.DEFAULT_SHEET_NAME,
   onFieldChange: (TradeField, String) -> Unit,
   onDictateField: (TradeField) -> Unit,
   onUploadClick: () -> Unit,
@@ -558,6 +562,7 @@ fun TradeFormSection(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           val isSyncing = syncStatus is SyncStatus.Syncing
+          val isCsv = storageMode == StorageMode.OFFLINE_CSV
           Button(
             onClick = onUploadClick,
             enabled = !isSyncing,
@@ -580,14 +585,17 @@ fun TradeFormSection(
               )
             } else {
               Icon(
-                imageVector = Icons.Outlined.CloudUpload,
+                imageVector =
+                  if (isCsv) Icons.Outlined.Description else Icons.Outlined.CloudUpload,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
               )
             }
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = stringResource(R.string.action_upload_to_sheet),
+              text =
+                if (isCsv) "Save to CSV"
+                else stringResource(R.string.action_upload_to_sheet),
               style = MaterialTheme.typography.labelLarge,
             )
           }
@@ -621,6 +629,7 @@ fun TradeFormSection(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+          val isCsv = storageMode == StorageMode.OFFLINE_CSV
           when (syncStatus) {
             is SyncStatus.Success -> {
               Icon(
@@ -645,16 +654,20 @@ fun TradeFormSection(
             }
             is SyncStatus.PendingChanges -> {
               Icon(
-                imageVector = Icons.Outlined.CloudUpload,
+                imageVector =
+                  if (isCsv) Icons.Outlined.Description else Icons.Outlined.CloudUpload,
                 contentDescription = "Pending upload",
                 tint = gnomeColors.pendingAmber,
                 modifier = Modifier.size(16.dp),
               )
               Text(
                 text =
-                  if (trade.sheetRowIndex != null)
-                    "Sheet Row #${trade.sheetRowIndex} modified • Tap Upload or say \"Upload\""
-                  else "Ready to append as new row • Tap Upload or say \"Upload\"",
+                  when {
+                    isCsv -> "Pending save to $databaseName • Tap Save to CSV"
+                    trade.sheetRowIndex != null ->
+                      "Sheet Row #${trade.sheetRowIndex} modified • Tap Upload or say \"Upload\""
+                    else -> "Ready to append as new row • Tap Upload or say \"Upload\""
+                  },
                 style = MaterialTheme.typography.bodySmall,
                 color = gnomeColors.pendingAmber,
               )
@@ -668,23 +681,30 @@ fun TradeFormSection(
             }
             SyncStatus.Idle -> {
               Icon(
-                imageVector = Icons.Outlined.CloudDone,
+                imageVector =
+                  if (isCsv) Icons.Outlined.Description else Icons.Outlined.CloudDone,
                 contentDescription = "Synced",
                 tint = gnomeColors.longGreen,
                 modifier = Modifier.size(16.dp),
               )
               Text(
                 text =
-                  if (trade.sheetRowIndex != null)
-                    "Row #${trade.sheetRowIndex} up to date in ${TradeEntry.DEFAULT_SHEET_NAME}"
-                  else "Connected to ${TradeEntry.DEFAULT_SHEET_NAME}",
+                  when {
+                    isCsv && trade.sheetRowIndex != null ->
+                      "Row #${trade.sheetRowIndex} saved in $databaseName"
+                    isCsv -> "Live CSV database active ($databaseName)"
+                    trade.sheetRowIndex != null ->
+                      "Row #${trade.sheetRowIndex} up to date in $databaseName"
+                    else -> "Connected to $databaseName"
+                  },
                 style = MaterialTheme.typography.bodySmall,
                 color = gnomeColors.longGreen,
               )
             }
             SyncStatus.Disconnected -> {
               Text(
-                text = "Saved locally • Connect Google Sheets to upload to ${TradeEntry.DEFAULT_SHEET_NAME}",
+                text =
+                  "Saved locally • Create an Offline CSV file or connect Google Sheets",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )

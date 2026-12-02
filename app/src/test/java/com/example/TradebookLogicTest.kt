@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.local.CsvCodec
 import com.example.data.sheets.OAuthMethod
 import com.example.data.sheets.StoredOAuthSession
 import com.example.model.DashboardCalculator
@@ -184,5 +185,69 @@ class TradebookLogicTest {
 
     val expired = fresh.copy(expiresAtMillis = now - 5_000L)
     assertFalse(expired.hasFreshAccessToken(now))
+  }
+
+  @Test
+  fun `csv codec round-trips 14 columns with commas, quotes, BOM, and multiline context`() {
+    val longMultilineContext =
+      "Breakout above \"VWAP\" and PDH, strong volume confirmation across banking & IT names.\n" +
+        "Stayed disciplined with 25,450 SL and trailed to target zone cleanly for more than two hundred characters total."
+    val trades =
+      listOf(
+        TradeEntry(
+          tradeNo = "1",
+          date = "2026-12-02",
+          day = "Wednesday",
+          instrument = "NIFTY 50",
+          direction = "Long",
+          entryTime = "09:32",
+          exitTime = "10:15",
+          entryPrice = "25600",
+          exitPrice = "25720",
+          stopLoss = "25450",
+          positionSize = "50",
+          target = "25750",
+          context = longMultilineContext,
+          tradeReview = "Clean \"A+\" execution, followed plan",
+        ),
+        TradeEntry(
+          tradeNo = "2",
+          date = "2026-12-02",
+          day = "Wednesday",
+          instrument = "BANKNIFTY",
+          direction = "Short",
+          entryTime = "11:05",
+          entryPrice = "51200",
+          stopLoss = "51350",
+          positionSize = "30",
+          target = "50900",
+          context = "Failed breakdown retest",
+        ),
+      )
+
+    val encoded = CsvCodec.encode(trades)
+    assertTrue(encoded.startsWith("Trade No,Date,Day,Instrument,Direction"))
+
+    val decoded = CsvCodec.decode("\uFEFF$encoded")
+    assertEquals(2, decoded.size)
+    assertEquals("1", decoded[0].tradeNo)
+    assertEquals("NIFTY 50", decoded[0].instrument)
+    assertEquals("25600", decoded[0].entryPrice)
+    assertEquals("25450", decoded[0].stopLoss)
+    assertEquals(longMultilineContext, decoded[0].context)
+    assertEquals("Clean \"A+\" execution, followed plan", decoded[0].tradeReview)
+    assertEquals(2, decoded[0].sheetRowIndex)
+    assertFalse(decoded[0].isDirty)
+
+    assertEquals("2", decoded[1].tradeNo)
+    assertEquals("BANKNIFTY", decoded[1].instrument)
+    assertEquals("Short", decoded[1].direction)
+    assertEquals(3, decoded[1].sheetRowIndex)
+  }
+
+  @Test
+  fun `voice parser handles save to csv command`() {
+    assertEquals(VoiceAction.UPLOAD, VoiceCommandParser.parse("save to csv").action)
+    assertEquals(VoiceAction.UPLOAD, VoiceCommandParser.parse("export csv").action)
   }
 }

@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.speech.RecognizerIntent
@@ -34,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.local.CsvTradeDatabase
+import com.example.data.local.StorageMode
 import com.example.model.TradeField
 import com.example.ui.TradeJournalViewModel
 import com.example.ui.WorkspaceTab
@@ -59,7 +63,7 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
   val pendingAuthResolution by viewModel.pendingAuthResolution.collectAsStateWithLifecycle()
 
   val context = LocalContext.current
-  val activity = context as? Activity
+  val activity = remember(context) { context.findActivity() }
   val gnomeColors = LocalGnomeColors.current
 
   var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -93,6 +97,20 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
         viewModel.onAuthorizationIntentResult(activity, result.data)
       } else {
         viewModel.clearAuthResolution()
+      }
+    }
+
+  val createCsvLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+      if (uri != null) {
+        viewModel.createCsvAtUri(uri)
+      }
+    }
+
+  val openCsvLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        viewModel.openExistingCsvAtUri(uri)
       }
     }
 
@@ -146,9 +164,19 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
   Column(
     modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
   ) {
+    val activeDbTitle = uiState.sheetConfig.activeDatabaseTitle
+    val activeMode = uiState.sheetConfig.storageMode
+    val isDbConnected =
+      when (activeMode) {
+        StorageMode.OFFLINE_CSV -> uiState.sheetConfig.csvUri.isNotBlank()
+        StorageMode.GOOGLE_SHEETS ->
+          uiState.isGoogleAuthorized || uiState.sheetConfig.spreadsheetId.isNotBlank()
+      }
+
     GnomeHeaderBar(
-      sheetName = uiState.sheetConfig.spreadsheetName,
-      isConnected = uiState.isGoogleAuthorized || uiState.sheetConfig.spreadsheetId.isNotBlank(),
+      sheetName = activeDbTitle,
+      storageMode = activeMode,
+      isConnected = isDbConnected,
       syncStatus = uiState.syncStatus,
       activeTab = uiState.activeTab,
       showTabSwitcher = true,
@@ -160,12 +188,13 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
     SyncStatusBanner(
       syncStatus = uiState.syncStatus,
       dirtyCount = uiState.dirtyCount,
+      storageMode = activeMode,
+      databaseName = activeDbTitle,
       onConnectClick = {
-        if (activity != null) {
-          viewModel.connectAndPullFromGoogleSheets(activity)
-        } else {
-          viewModel.setShowConnectionDialog(true)
-        }
+        viewModel.setShowConnectionDialog(true)
+      },
+      onUseOfflineCsvClick = {
+        viewModel.createQuickOfflineCsv()
       },
       onUploadClick = { viewModel.uploadToGoogleSheet(activity) },
     )
@@ -178,12 +207,11 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
           Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             DashboardSection(
               trades = uiState.trades,
-              sheetName = uiState.sheetConfig.spreadsheetName,
+              sheetName = activeDbTitle,
+              storageMode = activeMode,
               isGoogleAuthorized = uiState.isGoogleAuthorized,
               syncStatus = uiState.syncStatus,
-              onPullFromSheet = {
-                if (activity != null) viewModel.pullFromGoogleSheet(activity)
-              },
+              onPullFromSheet = { viewModel.pullFromGoogleSheet(activity) },
               onConnectSheet = { viewModel.setShowConnectionDialog(true) },
               modifier = Modifier.widthIn(max = 980.dp).fillMaxHeight(),
             )
@@ -205,6 +233,8 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
                   trade = activeTrade,
                   syncStatus = uiState.syncStatus,
                   voiceState = voiceState,
+                  storageMode = activeMode,
+                  databaseName = activeDbTitle,
                   onFieldChange = { field, value -> viewModel.updateCurrentField(field, value) },
                   onDictateField = { field ->
                     runWithAudioPermission { viewModel.toggleVoiceListening(field) }
@@ -219,7 +249,7 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
             TradeTableSection(
               trades = uiState.trades,
               selectedIndex = uiState.selectedIndex,
-              sheetName = uiState.sheetConfig.spreadsheetName,
+              sheetName = activeDbTitle,
               onSelectTrade = { idx -> viewModel.selectTrade(idx) },
               modifier = Modifier.weight(1.1f).fillMaxHeight(),
             )
@@ -246,6 +276,8 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
                   trade = activeTrade,
                   syncStatus = uiState.syncStatus,
                   voiceState = voiceState,
+                  storageMode = activeMode,
+                  databaseName = activeDbTitle,
                   onFieldChange = { field, value -> viewModel.updateCurrentField(field, value) },
                   onDictateField = { field ->
                     runWithAudioPermission { viewModel.toggleVoiceListening(field) }
@@ -259,12 +291,11 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
             WorkspaceTab.DASHBOARD -> {
               DashboardSection(
                 trades = uiState.trades,
-                sheetName = uiState.sheetConfig.spreadsheetName,
+                sheetName = activeDbTitle,
+                storageMode = activeMode,
                 isGoogleAuthorized = uiState.isGoogleAuthorized,
                 syncStatus = uiState.syncStatus,
-                onPullFromSheet = {
-                  if (activity != null) viewModel.pullFromGoogleSheet(activity)
-                },
+                onPullFromSheet = { viewModel.pullFromGoogleSheet(activity) },
                 onConnectSheet = { viewModel.setShowConnectionDialog(true) },
                 modifier = Modifier.weight(1f),
               )
@@ -273,7 +304,7 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
               TradeTableSection(
                 trades = uiState.trades,
                 selectedIndex = uiState.selectedIndex,
-                sheetName = uiState.sheetConfig.spreadsheetName,
+                sheetName = activeDbTitle,
                 onSelectTrade = { idx ->
                   viewModel.selectTrade(idx)
                   viewModel.setActiveTab(WorkspaceTab.EDITOR)
@@ -307,11 +338,32 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
   if (uiState.showConnectionDialog) {
     SheetConnectionDialog(
       config = uiState.sheetConfig,
+      totalTradesCount = uiState.trades.size,
       isAuthorized = uiState.isGoogleAuthorized,
       connectedEmail = uiState.connectedEmail,
       customOAuthClientId = uiState.customOAuthClientId,
       authMethod = uiState.authMethod,
       syncStatus = uiState.syncStatus,
+      onCreateCsvFileClick = {
+        try {
+          createCsvLauncher.launch(CsvTradeDatabase.DEFAULT_CSV_FILENAME)
+        } catch (_: Exception) {
+          viewModel.createQuickOfflineCsv()
+        }
+      },
+      onQuickAppCsvClick = { viewModel.createQuickOfflineCsv() },
+      onOpenCsvFileClick = {
+        try {
+          openCsvLauncher.launch(
+            arrayOf("text/csv", "text/comma-separated-values", "application/csv", "text/plain")
+          )
+        } catch (_: Exception) {
+          viewModel.createQuickOfflineCsv()
+        }
+      },
+      onReloadCsvClick = { viewModel.reloadFromOfflineCsv() },
+      onSaveCsvNowClick = { viewModel.saveToOfflineCsv() },
+      onSwitchToSheetsModeClick = { viewModel.switchToGoogleSheetsMode() },
       onConnectClick = { customInput, customClientId ->
         if (activity != null) {
           viewModel.connectAndPullFromGoogleSheets(activity, customInput, customClientId)
@@ -361,3 +413,10 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
     )
   }
 }
+
+private tailrec fun Context.findActivity(): Activity? =
+  when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+  }
