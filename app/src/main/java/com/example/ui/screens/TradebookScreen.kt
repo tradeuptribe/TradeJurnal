@@ -309,10 +309,17 @@ fun TradebookScreen(viewModel: TradeJournalViewModel = viewModel()) {
       config = uiState.sheetConfig,
       isAuthorized = uiState.isGoogleAuthorized,
       connectedEmail = uiState.connectedEmail,
+      customOAuthClientId = uiState.customOAuthClientId,
+      authMethod = uiState.authMethod,
       syncStatus = uiState.syncStatus,
-      onConnectClick = { customInput ->
+      onConnectClick = { customInput, customClientId ->
         if (activity != null) {
-          viewModel.connectAndPullFromGoogleSheets(activity, customInput)
+          viewModel.connectAndPullFromGoogleSheets(activity, customInput, customClientId)
+        }
+      },
+      onBrowserOAuthClick = { customClientId, customInput ->
+        if (activity != null) {
+          viewModel.connectWithBrowserOAuth(activity, customClientId, customInput)
         }
       },
       onPullClick = {

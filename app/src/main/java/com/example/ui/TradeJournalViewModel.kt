@@ -13,6 +13,8 @@ import com.example.data.local.TradeEntity
 import com.example.data.sheets.AuthResult
 import com.example.data.sheets.GoogleAuthManager
 import com.example.data.sheets.GoogleSheetsClient
+import com.example.data.sheets.OAuthMethod
+import com.example.data.sheets.SheetApiException
 import com.example.model.SyncStatus
 import com.example.model.TradeEntry
 import com.example.model.TradeField
@@ -50,6 +52,8 @@ data class TradebookUiState(
   val syncStatus: SyncStatus = SyncStatus.Disconnected,
   val isGoogleAuthorized: Boolean = false,
   val connectedEmail: String? = null,
+  val customOAuthClientId: String = "",
+  val authMethod: OAuthMethod = OAuthMethod.NONE,
   val showConnectionDialog: Boolean = false,
   val showVoiceHelpDialog: Boolean = false,
   val lastVoiceFeedback: String? = null,
@@ -74,6 +78,8 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
   private val _syncStatus = MutableStateFlow<SyncStatus>(SyncStatus.Disconnected)
   private val _isGoogleAuthorized = MutableStateFlow(false)
   private val _connectedEmail = MutableStateFlow<String?>(null)
+  private val _customOAuthClientId = MutableStateFlow("")
+  private val _authMethod = MutableStateFlow(OAuthMethod.NONE)
   private val _showConnectionDialog = MutableStateFlow(false)
   private val _showVoiceHelpDialog = MutableStateFlow(false)
   private val _showVoiceTrainingDialog = MutableStateFlow(false)
@@ -125,6 +131,8 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
         baseStateFlow,
         _isGoogleAuthorized,
         _connectedEmail,
+        _customOAuthClientId,
+        _authMethod,
         _showConnectionDialog,
         _showVoiceHelpDialog,
         _lastVoiceFeedback,
@@ -132,12 +140,16 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
         val base = args[0] as TradebookUiState
         val authorized = args[1] as Boolean
         val email = args[2] as String?
-        val showConn = args[3] as Boolean
-        val showHelp = args[4] as Boolean
-        val feedback = args[5] as String?
+        val customClientId = args[3] as String
+        val authMethod = args[4] as OAuthMethod
+        val showConn = args[5] as Boolean
+        val showHelp = args[6] as Boolean
+        val feedback = args[7] as String?
         base.copy(
           isGoogleAuthorized = authorized,
           connectedEmail = email,
+          customOAuthClientId = customClientId,
+          authMethod = authMethod,
           showConnectionDialog = showConn,
           showVoiceHelpDialog = showHelp,
           lastVoiceFeedback = feedback,
@@ -162,7 +174,18 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
 
       val config = prefs.configFlow.first()
       voiceManager.setContinuousMode(config.continuousVoiceEnabled)
-      if (config.spreadsheetId.isNotBlank()) {
+
+      val restored = authManager.restoreSession()
+      _customOAuthClientId.value = restored.customClientId
+      _authMethod.value = restored.authMethod
+      if (!restored.accountEmail.isNullOrBlank()) {
+        _connectedEmail.value = restored.accountEmail
+      }
+      if (!restored.accessToken.isNullOrBlank()) {
+        _isGoogleAuthorized.value = true
+      }
+
+      if (config.spreadsheetId.isNotBlank() || !restored.accessToken.isNullOrBlank()) {
         _syncStatus.value =
           if (existing.any { it.isDirty }) SyncStatus.PendingChanges else SyncStatus.Idle
       }
@@ -341,10 +364,57 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
     _pendingAuthResolution.value = null
   }
 
-  fun connectAndPullFromGoogleSheets(activity: Activity, customSheetInput: String? = null) {
+  fun saveCustomOAuthClientId(clientId: String) {
+    viewModelScope.launch {
+      authManager.saveCustomClientId(clientId)
+      _customOAuthClientId.value = clientId.trim()
+    }
+  }
+
+  fun connectWithBrowserOAuth(
+    activity: Activity,
+    customClientId: String? = null,
+    customSheetInput: String? = null,
+  ) {
+    viewModelScope.launch {
+      _syncStatus.value = SyncStatus.Syncing("Opening browser for Google OAuth 2.0 (PKCE)...")
+      if (!customClientId.isNullOrBlank()) {
+        authManager.saveCustomClientId(customClientId)
+        _customOAuthClientId.value = customClientId.trim()
+      }
+      val targetId =
+        customSheetInput?.takeIf { it.isNotBlank() }?.let {
+          GoogleSheetsClient.extractSpreadsheetIdFromInput(it)
+        }
+      when (val auth = authManager.authorizeWithPkceBrowser(activity, customClientId)) {
+        is AuthResult.Authorized -> {
+          _isGoogleAuthorized.value = true
+          _authMethod.value = auth.authMethod
+          _connectedEmail.value = auth.accountEmail ?: _connectedEmail.value
+          performInitialConnectAndSync(auth.accessToken, targetId)
+        }
+        is AuthResult.NeedsResolution -> {
+          _pendingAuthResolution.value = auth.intentSender
+        }
+        is AuthResult.Failed -> {
+          _syncStatus.value = SyncStatus.Error(auth.message)
+          if (auth.isRegistrationError) _showConnectionDialog.value = true
+        }
+      }
+    }
+  }
+
+  fun connectAndPullFromGoogleSheets(
+    activity: Activity,
+    customSheetInput: String? = null,
+    customClientId: String? = null,
+  ) {
     viewModelScope.launch {
       _syncStatus.value = SyncStatus.Syncing("Authorizing Google Sheets access...")
-      // Optionally sign in first if no cached email so user can pick their Google account
+      if (!customClientId.isNullOrBlank()) {
+        authManager.saveCustomClientId(customClientId)
+        _customOAuthClientId.value = customClientId.trim()
+      }
       if (authManager.getCachedEmail() == null) {
         authManager.signInWithGoogle(activity).onSuccess { email ->
           _connectedEmail.value = email
@@ -363,6 +433,7 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
       when (val auth = authManager.authorizeSheetsAccess(activity)) {
         is AuthResult.Authorized -> {
           _isGoogleAuthorized.value = true
+          _authMethod.value = auth.authMethod
           _connectedEmail.value = auth.accountEmail ?: _connectedEmail.value
           pendingActionAfterAuth = null
           performInitialConnectAndSync(auth.accessToken, targetId)
@@ -373,6 +444,9 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
         is AuthResult.Failed -> {
           pendingActionAfterAuth = null
           _syncStatus.value = SyncStatus.Error(auth.message)
+          if (auth.isRegistrationError) {
+            _showConnectionDialog.value = true
+          }
         }
       }
     }
@@ -382,6 +456,7 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
     viewModelScope.launch {
       authManager.signOut(activity)
       _isGoogleAuthorized.value = false
+      _authMethod.value = OAuthMethod.NONE
       _connectedEmail.value = null
       prefs.clearSpreadsheetConnection()
       connectAndPullFromGoogleSheets(activity)
@@ -394,6 +469,7 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
       when (val auth = authManager.handleAuthorizationIntentResult(activity, data)) {
         is AuthResult.Authorized -> {
           _isGoogleAuthorized.value = true
+          _authMethod.value = auth.authMethod
           _connectedEmail.value = auth.accountEmail ?: _connectedEmail.value
           val action = pendingActionAfterAuth
           pendingActionAfterAuth = null
@@ -409,6 +485,9 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
         is AuthResult.Failed -> {
           pendingActionAfterAuth = null
           _syncStatus.value = SyncStatus.Error(auth.message)
+          if (auth.isRegistrationError) {
+            _showConnectionDialog.value = true
+          }
         }
       }
     }
@@ -424,6 +503,22 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
         return@launch
       }
 
+      // Attempt silent OAuth refresh using stored refresh token before prompting UI
+      when (val silentRefresh = authManager.refreshAccessToken(activity)) {
+        is AuthResult.Authorized -> {
+          _isGoogleAuthorized.value = true
+          _authMethod.value = silentRefresh.authMethod
+          performUploadWithToken(silentRefresh.accessToken)
+          return@launch
+        }
+        is AuthResult.NeedsResolution -> {
+          pendingActionAfterAuth = { token -> performUploadWithToken(token) }
+          _pendingAuthResolution.value = silentRefresh.intentSender
+          return@launch
+        }
+        is AuthResult.Failed -> Unit
+      }
+
       if (activity == null) {
         _syncStatus.value =
           SyncStatus.Error("Connect Google Sheets first to upload trades.")
@@ -435,6 +530,7 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
       when (val auth = authManager.authorizeSheetsAccess(activity)) {
         is AuthResult.Authorized -> {
           _isGoogleAuthorized.value = true
+          _authMethod.value = auth.authMethod
           pendingActionAfterAuth = null
           performUploadWithToken(auth.accessToken)
         }
@@ -444,6 +540,9 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
         is AuthResult.Failed -> {
           pendingActionAfterAuth = null
           _syncStatus.value = SyncStatus.Error(auth.message)
+          if (auth.isRegistrationError) {
+            _showConnectionDialog.value = true
+          }
         }
       }
     }
@@ -459,6 +558,7 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
       when (val auth = authManager.authorizeSheetsAccess(activity)) {
         is AuthResult.Authorized -> {
           _isGoogleAuthorized.value = true
+          _authMethod.value = auth.authMethod
           pendingActionAfterAuth = null
           val config = prefs.configFlow.first()
           performInitialConnectAndSync(auth.accessToken, config.spreadsheetId.ifBlank { null })
@@ -469,13 +569,26 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
         is AuthResult.Failed -> {
           pendingActionAfterAuth = null
           _syncStatus.value = SyncStatus.Error(auth.message)
+          if (auth.isRegistrationError) {
+            _showConnectionDialog.value = true
+          }
         }
       }
     }
   }
 
-  private suspend fun performInitialConnectAndSync(token: String, preferredId: String?) {
+  private suspend fun performInitialConnectAndSync(
+    token: String,
+    preferredId: String?,
+    allowRetryOn401: Boolean = true,
+  ) {
     try {
+      if (_connectedEmail.value.isNullOrBlank()) {
+        sheetsClient.fetchSignedInEmail(token)?.let { email ->
+          _connectedEmail.value = email
+          authManager.updateStoredAccountEmail(email)
+        }
+      }
       val config = prefs.configFlow.first()
       val resolved =
         sheetsClient.findOrCreateSpreadsheet(
@@ -525,13 +638,28 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
           "Connected to ${resolved.title} (${remoteTrades.size} rows)"
         }
       _syncStatus.value = SyncStatus.Success(statusMsg, nowStamp)
+    } catch (e: SheetApiException) {
+      if (e.statusCode == 401 && allowRetryOn401) {
+        authManager.invalidateAccessToken()
+        val refreshed = authManager.refreshAccessToken(null)
+        if (refreshed is AuthResult.Authorized) {
+          performInitialConnectAndSync(refreshed.accessToken, preferredId, allowRetryOn401 = false)
+          return
+        }
+      }
+      authManager.clearCachedToken()
+      _isGoogleAuthorized.value = false
+      _syncStatus.value = SyncStatus.Error(e.localizedMessage ?: "Failed to connect to Google Sheet.")
     } catch (e: Exception) {
       authManager.clearCachedToken()
       _syncStatus.value = SyncStatus.Error(e.localizedMessage ?: "Failed to connect to Google Sheet.")
     }
   }
 
-  private suspend fun performUploadWithToken(token: String) {
+  private suspend fun performUploadWithToken(
+    token: String,
+    allowRetryOn401: Boolean = true,
+  ) {
     try {
       val config = prefs.configFlow.first()
       val resolved =
@@ -585,6 +713,19 @@ class TradeJournalViewModel(application: Application) : AndroidViewModel(applica
           message = "Synced $syncedCount trade(s) to ${resolved.title}",
           timestamp = nowStamp,
         )
+    } catch (e: SheetApiException) {
+      if (e.statusCode == 401 && allowRetryOn401) {
+        authManager.invalidateAccessToken()
+        val refreshed = authManager.refreshAccessToken(null)
+        if (refreshed is AuthResult.Authorized) {
+          performUploadWithToken(refreshed.accessToken, allowRetryOn401 = false)
+          return
+        }
+      }
+      authManager.clearCachedToken()
+      _isGoogleAuthorized.value = false
+      _syncStatus.value =
+        SyncStatus.Error(e.localizedMessage ?: "Upload failed. Check connection and try again.")
     } catch (e: Exception) {
       authManager.clearCachedToken()
       _syncStatus.value =

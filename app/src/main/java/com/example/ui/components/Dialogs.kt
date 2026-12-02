@@ -27,9 +27,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.SheetConnectionConfig
+import com.example.data.sheets.GoogleAuthManager
+import com.example.data.sheets.OAuthMethod
 import com.example.model.SyncStatus
 import com.example.model.TradeEntry
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -40,14 +46,18 @@ fun SheetConnectionDialog(
   config: SheetConnectionConfig,
   isAuthorized: Boolean,
   connectedEmail: String?,
+  customOAuthClientId: String,
+  authMethod: OAuthMethod,
   syncStatus: SyncStatus,
-  onConnectClick: (customSheetInput: String?) -> Unit,
+  onConnectClick: (customSheetInput: String?, customClientId: String?) -> Unit,
+  onBrowserOAuthClick: (customClientId: String?, customSheetInput: String?) -> Unit,
   onPullClick: () -> Unit,
   onSwitchAccountClick: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   val gnomeColors = LocalGnomeColors.current
   var customSheetUrlOrId by remember(config.spreadsheetId) { mutableStateOf(config.spreadsheetId) }
+  var oauthClientIdInput by remember(customOAuthClientId) { mutableStateOf(customOAuthClientId) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -73,8 +83,16 @@ fun SheetConnectionDialog(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
+            val authModeLabel =
+              when {
+                !isAuthorized -> "Not signed in"
+                authMethod == OAuthMethod.PKCE_BROWSER -> "Browser OAuth 2.0 (PKCE)"
+                authMethod == OAuthMethod.PLAY_SERVICES -> "Google Play Services"
+                else -> "Authorized"
+              }
             InfoRow("Target Sheet", TradeEntry.DEFAULT_SHEET_NAME)
             InfoRow("Tab Name", config.sheetTabTitle)
+            InfoRow("Auth Mode", authModeLabel)
             InfoRow("Google Account", connectedEmail ?: if (isAuthorized) "Authorized" else "Not signed in")
             InfoRow(
               "Sheet ID",
@@ -88,18 +106,77 @@ fun SheetConnectionDialog(
         }
 
         if (syncStatus is SyncStatus.Error) {
+          val context = LocalContext.current
+          val clipboard = LocalClipboardManager.current
+          val pkg = context.packageName
+          val sha1 = GoogleAuthManager.DEBUG_SHA1
           Surface(
             shape = RoundedCornerShape(8.dp),
             color = gnomeColors.shortContainer,
             border = BorderStroke(1.dp, gnomeColors.shortRed.copy(alpha = 0.4f)),
           ) {
-            Text(
-              text = syncStatus.message,
-              style = MaterialTheme.typography.bodySmall,
-              color = gnomeColors.shortRed,
-              modifier = Modifier.padding(10.dp),
-            )
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(10.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = syncStatus.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = gnomeColors.shortRed,
+              )
+              val isRegistrationIssue =
+                syncStatus.message.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ||
+                  syncStatus.message.contains("status 10", ignoreCase = true) ||
+                  syncStatus.message.contains("Desktop OAuth", ignoreCase = true)
+              if (isRegistrationIssue) {
+                HorizontalDivider(thickness = 1.dp, color = gnomeColors.shortRed.copy(alpha = 0.2f))
+                Text(
+                  text =
+                    "Option A (Native Play Services): Add an Android OAuth Client in GCP project ${GoogleAuthManager.GCP_PROJECT_ID}.\n" +
+                      "Option B (No SHA-1 needed): Create a Desktop App OAuth Client ID and paste it below for Browser OAuth (PKCE).",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                  text = "Project: ${GoogleAuthManager.GCP_PROJECT_ID}\nPackage: $pkg\nSHA-1: $sha1",
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                OutlinedButton(
+                  onClick = {
+                    clipboard.setText(
+                      AnnotatedString(
+                        "Project: ${GoogleAuthManager.GCP_PROJECT_ID}\nPackage: $pkg\nSHA-1: $sha1"
+                      )
+                    )
+                  },
+                  shape = RoundedCornerShape(6.dp),
+                  modifier = Modifier.testTag("copy_package_sha1_button"),
+                ) {
+                  Text("Copy Package & SHA-1")
+                }
+              }
+            }
           }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(
+            text = "Optional: Desktop OAuth 2.0 Client ID (Browser PKCE)",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          OutlinedTextField(
+            value = oauthClientIdInput,
+            onValueChange = { oauthClientIdInput = it },
+            placeholder = {
+              Text("xxxx-yyyy.apps.googleusercontent.com")
+            },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth().testTag("oauth_client_id_input"),
+          )
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -117,8 +194,22 @@ fun SheetConnectionDialog(
             singleLine = true,
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
             shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag("custom_sheet_input"),
           )
+        }
+
+        OutlinedButton(
+          onClick = {
+            onBrowserOAuthClick(
+              oauthClientIdInput.trim().takeIf { it.isNotBlank() },
+              customSheetUrlOrId.trim().takeIf { it.isNotBlank() },
+            )
+            onDismiss()
+          },
+          shape = RoundedCornerShape(8.dp),
+          modifier = Modifier.fillMaxWidth().testTag("browser_oauth_button"),
+        ) {
+          Text("Browser OAuth (PKCE)")
         }
 
         Row(
@@ -132,7 +223,7 @@ fun SheetConnectionDialog(
                 onDismiss()
               },
               shape = RoundedCornerShape(8.dp),
-              modifier = Modifier.weight(1f),
+              modifier = Modifier.weight(1f).testTag("pull_rows_button"),
             ) {
               Text("Pull Rows")
             }
@@ -143,7 +234,7 @@ fun SheetConnectionDialog(
               onDismiss()
             },
             shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).testTag("switch_account_button"),
           ) {
             Text("Switch Account")
           }
@@ -153,16 +244,23 @@ fun SheetConnectionDialog(
     confirmButton = {
       Button(
         onClick = {
-          onConnectClick(customSheetUrlOrId.takeIf { it.isNotBlank() })
+          onConnectClick(
+            customSheetUrlOrId.trim().takeIf { it.isNotBlank() },
+            oauthClientIdInput.trim().takeIf { it.isNotBlank() },
+          )
           onDismiss()
         },
         shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.testTag("connect_sheets_button"),
       ) {
         Text(if (isAuthorized) "Reconnect & Sync" else "Connect Google Sheets")
       }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) {
+      TextButton(
+        onClick = onDismiss,
+        modifier = Modifier.testTag("close_connection_dialog_button"),
+      ) {
         Text("Close")
       }
     },

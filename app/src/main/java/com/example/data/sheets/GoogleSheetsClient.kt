@@ -160,6 +160,19 @@ class GoogleSheetsClient {
       Unit
     }
 
+  suspend fun fetchSignedInEmail(accessToken: String): String? =
+    withContext(Dispatchers.IO) {
+      try {
+        val url = "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)"
+        val request =
+          Request.Builder().url(url).header("Authorization", "Bearer $accessToken").get().build()
+        val json = executeForJson(request)
+        json.optJSONObject("user")?.optString("emailAddress")?.takeIf { it.isNotBlank() }
+      } catch (_: Exception) {
+        null
+      }
+    }
+
   private fun searchDriveForSpreadsheet(accessToken: String, name: String): String? {
     val escapedName = name.replace("'", "\\'")
     val query =

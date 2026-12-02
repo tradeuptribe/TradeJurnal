@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.data.sheets.OAuthMethod
+import com.example.data.sheets.StoredOAuthSession
 import com.example.model.DashboardCalculator
 import com.example.model.TradeEntry
 import com.example.model.TradeField
@@ -8,6 +10,7 @@ import com.example.voice.VoiceAction
 import com.example.voice.VoiceCommandParser
 import com.example.voice.VoiceTrainingRepository
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -155,5 +158,31 @@ class TradebookLogicTest {
     assertEquals(VoiceAction.NONE, contextWithUploadWord.action)
     assertEquals(TradeField.CONTEXT, contextWithUploadWord.fieldUpdates.first().field)
     assertTrue(contextWithUploadWord.fieldUpdates.first().value.contains("upload screenshot"))
+  }
+
+  @Test
+  fun `stored OAuth session checks token expiry buffer and refresh token availability`() {
+    val now = 1_700_000_000_000L
+    val empty = StoredOAuthSession()
+    assertFalse(empty.hasFreshAccessToken(now))
+    assertFalse(empty.hasRefreshToken())
+    assertEquals(OAuthMethod.NONE, empty.authMethod)
+
+    val fresh =
+      StoredOAuthSession(
+        accessToken = "ya29.valid",
+        refreshToken = "1//refresh",
+        expiresAtMillis = now + 300_000L,
+        authMethod = OAuthMethod.PKCE_BROWSER,
+      )
+    assertTrue(fresh.hasFreshAccessToken(now))
+    assertTrue(fresh.hasRefreshToken())
+
+    val expiringSoon = fresh.copy(expiresAtMillis = now + 60_000L)
+    assertFalse(expiringSoon.hasFreshAccessToken(now))
+    assertTrue(expiringSoon.hasRefreshToken())
+
+    val expired = fresh.copy(expiresAtMillis = now - 5_000L)
+    assertFalse(expired.hasFreshAccessToken(now))
   }
 }
