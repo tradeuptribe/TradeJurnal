@@ -1,0 +1,6 @@
+{
+  "name": "TradeupTribe-Tradebook",
+  "description": "Voice-powered and form-based trading journal synced to Google Sheets (Trade_Jurnal_TradeupTribe) with a clean GNOME-inspired interface.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

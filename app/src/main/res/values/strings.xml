@@ -1,0 +1,36 @@
+<resources>
+    <string name="app_name">TradeupTribe-Tradebook</string>
+    <string name="sheet_name_default">Trade_Jurnal_TradeupTribe</string>
+    <string name="google_oauth_client_id">671672532115-bg0ni84mn9u92tm8cn105hd7bb7sphan.apps.googleusercontent.com</string>
+
+    <string name="action_upload">Upload</string>
+    <string name="action_upload_to_sheet">Upload to Sheet</string>
+    <string name="action_new_trade">New Trade</string>
+    <string name="action_next_trade">Next</string>
+    <string name="action_prev_trade">Prev</string>
+    <string name="action_connect_google">Connect Google Sheets</string>
+    <string name="action_dictate">Dictate</string>
+    <string name="action_stop_dictation">Stop</string>
+    <string name="action_voice_help">Commands</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_refresh_sheet">Pull from Sheet</string>
+
+    <string name="view_editor">Editor</string>
+    <string name="view_dashboard">Dashboard</string>
+    <string name="view_table">Sheet Table</string>
+
+    <string name="label_trade_no">Trade No</string>
+    <string name="label_date">Date</string>
+    <string name="label_day">Day</string>
+    <string name="label_instrument">Instrument</string>
+    <string name="label_direction">Direction</string>
+    <string name="label_entry_time">Entry Time</string>
+    <string name="label_exit_time">Exit Time</string>
+    <string name="label_entry_price">EntryPrice</string>
+    <string name="label_exit_price">ExitPrice</string>
+    <string name="label_stop_loss">StopLoss</string>
+    <string name="label_position_size">Position Size</string>
+    <string name="label_target">Target</string>
+    <string name="label_context">Context</string>
+    <string name="label_trade_review">Trade Review</string>
+</resources>
